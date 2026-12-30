@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Склад автозапчастей</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<style>
+:root{color-scheme:light dark;--bg:#f4f5f7;--card:#fff;--fg:#17202a;--line:#d5d9e0;--acc:#1d5fd1}
+@media(prefers-color-scheme:dark){:root{--bg:#12151a;--card:#1c2128;--fg:#e8eaed;--line:#333b46;--acc:#4c8dff}}
+body{font:16px system-ui,sans-serif;margin:0;padding:12px;background:var(--bg);color:var(--fg)}
+input,button,.file{font:inherit;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);box-sizing:border-box}
+input{width:100%;margin:4px 0}
+button,.file{cursor:pointer;margin:4px 4px 4px 0;display:inline-block}
+.main{background:var(--acc);color:#fff;border:0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;margin:8px 0}
+small{opacity:.7}
+</style></head><body>
+<h3>Склад</h3>
+<button class="main" id="scanBtn">📷 Сканировать</button>
+<label class="file">Импорт Excel / XML<input type="file" id="file" accept=".xlsx,.xls,.xml" hidden></label>
+<button id="xl">Экспорт Excel</button><button id="xm">Экспорт XML</button>
+<div id="reader"></div>
+<div id="item"></div>
+<input id="q" placeholder="Поиск: номер, название, марка, штрих-код">
+<div id="sum"></div><div id="list"></div>
+<script>
+const KEY='sklad-v1',$=id=>document.getElementById(id);
+const F=['y','c','m','n','k','t','q','s'];
+const HEAD=['Год / Year','Контейнер/Container','Марка авто / Car name','Наименования/Autopart name','Каталожный номер / Catalog number','Термин автозапчасти','Quantity / Количество','Комплект'];
+let db={moves:[],codes:{}},scanner=null,current=null;
+try{db=JSON.parse(localStorage.getItem(KEY))||db}catch(e){}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){alert('Данные не сохранились! Сделайте экспорт XML.')}}
+const norm=v=>String(v??'').normalize('NFKC').trim().toUpperCase().replace(/\.+$/,'');
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+function stock(){const r=new Map;for(const x of db.moves){const id=norm(x.k);if(!r.has(id))r.set(id,{...x,id,q:0,cars:new Set});const i=r.get(id);i.q+=(x.type==='out'?-1:1)*x.q;if(x.m)i.cars.add(x.m)}return r}
+function render(){
+ const all=[...stock().values()],s=norm($('q').value);
+ const codes=id=>Object.keys(db.codes).filter(c=>db.codes[c]===id).join(' ');
+ const found=all.filter(i=>!s||norm([i.k,i.n,i.t,...i.cars,codes(i.id)].join(' ')).includes(s));
+ $('sum').innerHTML=`<small>Позиций: ${all.length}, штук: ${all.reduce((a,i)=>a+i.q,0)}${found.length>50?'. Показаны первые 50, уточните поиск':''}</small>`;
+ $('list').innerHTML=found.slice(0,50).map(i=>`<div class="card" data-id="${esc(i.id)}"><b>${esc(i.k)}</b> — ${i.q} шт.<br>${esc(i.n)}<br><small>${esc([...i.cars].join(', '))}</small></div>`).join('')||'<p>Пусто. Нажмите «Импорт» и выберите файл Excel.</p>';
+}
+function show(id){
+ const i=stock().get(id);if(!i)return;current=id;
+ $('item').innerHTML=`<div class="card"><b>${esc(i.k)}</b><br>${esc(i.t||i.n)}<br>Остаток: <b>${i.q}</b>
+ <input id="qty" type="number" inputmode="numeric" min="1" value="1">
+ <button class="main" data-a="in">Приход</button><button class="main" data-a="out">Расход</button><button data-a="qr">QR-этикетка</button><button data-a="x">Закрыть</button><div id="qr"></div></div>`;
+ scrollTo(0,0);
+}
+$('item').onclick=e=>{
+ const a=e.target.dataset.a;if(!a)return;
+ if(a==='x'){$('item').innerHTML='';return}
+ const i=stock().get(current);
+ if(a==='qr'){$('qr').innerHTML='';const d=document.createElement('div');d.style.cssText='background:#fff;padding:12px;width:160px';$('qr').append(d);new QRCode(d,{text:current,width:160,height:160});return}
+ const q=Number($('qty').value);
+ if(!Number.isInteger(q)||q<1)return alert('Введите целое количество больше нуля');
+ if(a==='out'&&q>i.q)return alert('На складе только '+i.q);
+ const {y,c,m,n,k,t}=i;
+ db.moves.push({y,c,m,n,k,t,s:'',q,type:a,date:new Date().toISOString()});save();show(current);render();
+};
+$('list').onclick=e=>{const c=e.target.closest('[data-id]');if(c)show(c.dataset.id)};
+$('q').oninput=render;
+function onCode(code){
+ stopScan();const s=stock(),id=db.codes[code]||norm(code);
+ if(s.has(id))return show(id);
+ const num=prompt('Код '+code+' не найден. Введите каталожный номер, чтобы привязать:');
+ if(!num)return;
+ if(!s.has(norm(num)))return alert('Такого номера нет на складе');
+ db.codes[code]=norm(num);save();show(norm(num));
+}
+async function stopScan(){const s=scanner;scanner=null;if(s){try{await s.stop();s.clear()}catch(e){}}$('scanBtn').textContent='📷 Сканировать'}
+$('scanBtn').onclick=async()=>{
+ if(scanner)return stopScan();
+ try{
+  scanner=new Html5Qrcode('reader');$('scanBtn').textContent='✖ Остановить';
+  let done=false;
+  await scanner.start({facingMode:'environment'},{fps:10,qrbox:{width:260,height:160}},c=>{if(!done){done=true;onCode(c)}});
+ }catch(e){scanner=null;$('scanBtn').textContent='📷 Сканировать';alert('Камера не открылась. Нужен сайт с https и разрешение на камеру.\n'+e)}
+};
+function fromXml(text){
+ const d=new DOMParser().parseFromString(text,'application/xml');
+ if(d.querySelector('parsererror'))throw'Ошибка в XML';
+ const moves=[...d.querySelectorAll('move')].map(e=>{const o={};for(const a of e.attributes)o[a.name]=a.value;o.q=Number(o.q);return o});
+ const codes={};d.querySelectorAll('code').forEach(e=>codes[e.getAttribute('value')]=e.getAttribute('k'));
+ return{moves,codes};
+}
+$('file').onchange=async e=>{
+ const f=e.target.files[0];if(!f)return;
+ try{
+  let data;
+  if(/\.xml$/i.test(f.name))data=fromXml(await f.text());
+  else{
+   const wb=XLSX.read(await f.arrayBuffer());
+   const rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,defval:''});
+   if(!/каталож/i.test(rows[0]?.[4]))throw'Нужен лист с теми же столбцами, что в Purchase_total';
+   const moves=rows.slice(1).filter(r=>norm(r[4])).map(r=>{const o={type:'in',date:''};F.forEach((k,j)=>o[k]=r[j]??'');o.q=Number(o.q)||0;return o});
+   data={moves,codes:db.codes};
+  }
+  if(!data.moves.length)throw'В файле нет подходящих строк';
+  if(db.moves.length&&!confirm('Заменить все текущие данные данными из файла?'))return;
+  db=data;save();render();alert('Загружено строк: '+data.moves.length);
+ }catch(err){alert(err)}finally{e.target.value=''}
+};
+$('xl').onclick=()=>{
+ const wb=XLSX.utils.book_new(),add=(name,a)=>XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(a),name);
+ const row=x=>F.map(k=>x[k]);
+ add('Приход',[HEAD,...db.moves.filter(x=>x.type==='in').map(row)]);
+ add('Остатки',[['Каталожный номер','Наименование','Марки авто','Остаток'],...[...stock().values()].map(i=>[i.k,i.n,[...i.cars].join(', '),i.q])]);
+ add('Операции',[['Дата','Тип',...HEAD],...db.moves.map(x=>[x.date,x.type==='in'?'Приход':'Расход',...row(x)])]);
+ XLSX.writeFile(wb,'sklad.xlsx');
+};
+$('xm').onclick=()=>{
+ const d=document.implementation.createDocument('','warehouse');
+ const add=(tag,o)=>{const e=d.createElement(tag);for(const k in o)e.setAttribute(k,o[k]);d.documentElement.append(e)};
+ db.moves.forEach(x=>add('move',x));
+ for(const c in db.codes)add('code',{value:c,k:db.codes[c]});
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob(['<?xml version="1.0" encoding="UTF-8"?>\n'+new XMLSerializer().serializeToString(d)],{type:'application/xml'}));
+ a.download='sklad.xml';a.click();
+};
+render();
+</script></body></html>
